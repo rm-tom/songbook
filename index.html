@@ -21,8 +21,12 @@ h3{color:var(--chord);margin:20px 0 6px}
 .w{display:inline-block;vertical-align:bottom;white-space:nowrap}
 .s{display:inline-block;vertical-align:bottom;white-space:pre}
 .s b{display:block;color:var(--chord);font-weight:700;min-height:1.3em;padding-right:.4em}
-#bar{position:fixed;left:0;right:0;bottom:0;background:var(--bg);border-top:1px solid var(--line);padding:8px 16px calc(8px + env(safe-area-inset-bottom))}
+#bar{position:fixed;left:0;right:0;bottom:0;background:var(--bg);border-top:1px solid var(--line);padding:0 16px calc(8px + env(safe-area-inset-bottom));transition:transform .25s ease;touch-action:none}
+#bar.hide{transform:translateY(calc(100% - 28px - env(safe-area-inset-bottom)))}
+#grip{display:block;width:100%;height:24px;margin:0;padding:0;background:none;border:0;border-radius:0;cursor:pointer}
+#grip::before{content:'';display:block;width:36px;height:4px;margin:0 auto;border-radius:2px;background:var(--line)}
 #bar .row{margin:4px 0}
+#speed{touch-action:pan-x}
 [hidden]{display:none!important}
 </style></head><body>
 <main id="home">
@@ -40,7 +44,8 @@ h3{color:var(--chord);margin:20px 0 6px}
 <details id="info"><summary>Note</summary><div id="note"></div></details>
 <div id="lyrics"></div>
 <div id="bar">
-<div class="row"><button id="down">Key −</button><button id="up">Key +</button><button id="small">A−</button><button id="big">A+</button></div>
+<button id="grip" type="button" aria-label="Hide or show controls"></button>
+<div class="row"><button id="down">Key −</button><button id="up">Key +</button><button id="small">A−</button><button id="big">A+</button><button id="mode" hidden>Expand</button></div>
 <div class="row"><button id="play">Scroll</button><input id="speed" type="range" min="1" max="10" aria-label="Scroll speed" style="flex:1"></div>
 </div>
 </main>
@@ -48,16 +53,16 @@ h3{color:var(--chord);margin:20px 0 6px}
 const $=id=>document.getElementById(id);
 const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
 const store=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{alert('Could not save on this phone.')}};
-let songs=load('songs',[]),size=load('size',18),theme=load('theme',matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'),cur=null,timer=null,lock=null;
+let songs=load('songs',[]),size=load('size',18),theme=load('theme',matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'),cur=null,timer=null,lock=null,expanded=false;
 const N=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
 const flats={Db:'C#',Eb:'D#',Gb:'F#',Ab:'G#',Bb:'A#'};
 const shift=(c,t)=>t?c.replace(/(^|\/)([A-G][#b]?)/g,(m,p,n)=>{const i=N.indexOf(flats[n]||n);return i<0?m:p+N[(i+t+120)%12]}):c;
 
 function parse(text){
-  const s={title:'',category:'Other',songKey:'',playKey:'',key:'',capo:0,strum:'',body:'',t:0,speed:3};
+  const s={title:'',category:'Other',songKey:'',playKey:'',key:'',capo:0,strum:'',order:'',body:'',t:0,speed:3};
   const lines=text.replace(/\r/g,'').trim().split('\n');
   let m;
-  while(lines.length&&(m=lines[0].match(/^(title|category|song key|play key|key|capo|strum):(.*)$/i))){
+  while(lines.length&&(m=lines[0].match(/^(title|category|song key|play key|key|capo|strum|order):(.*)$/i))){
     const k=m[1].toLowerCase(),v=m[2].trim();
     if(v){
       if(k==='song key')s.songKey=v;
@@ -70,7 +75,7 @@ function parse(text){
   s.body=lines.join('\n').trim();
   return s;
 }
-const toText=s=>`title: ${s.title}\ncategory: ${s.category}\nsong key: ${s.songKey||s.key}\nplay key: ${s.playKey||(s.capo?`capo ${s.capo}`:'')}\nstrum: ${s.strum}\n\n${s.body}`;
+const toText=s=>`title: ${s.title}\ncategory: ${s.category}\nsong key: ${s.songKey||s.key}\nplay key: ${s.playKey||(s.capo?`capo ${s.capo}`:'')}\nstrum: ${s.strum}${s.order?`\norder: ${s.order}`:''}\n\n${s.body}`;
 
 $('file').onchange=async e=>{
   for(const f of e.target.files){
@@ -107,9 +112,32 @@ function list(){
 }
 $('q').oninput=list;
 
+function expandBody(body,order){
+  const secs={};
+  let name=null;
+  for(const l of body.split('\n')){
+    const t=l.trim();
+    if(/^\[[^\]]+\]$/.test(t)){name=t.slice(1,-1).trim();secs[name]=[];}
+    else if(name!==null)secs[name].push(l);
+  }
+  const out=[];
+  for(const raw of order.split(',')){
+    const k=raw.trim();
+    if(!k||!(k in secs))continue;
+    if(out.length)out.push('');
+    out.push(`[${k}]`);
+    const bodyLines=secs[k].slice();
+    while(bodyLines.length&&!bodyLines[bodyLines.length-1].trim())bodyLines.pop();
+    out.push(...bodyLines);
+  }
+  return out.length?out.join('\n'):body;
+}
+
 function render(){
   const s=cur,t=s.t;
   $('title').textContent=s.title;
+  $('mode').hidden=!s.order;
+  $('mode').textContent=expanded?'Compact':'Expand';
   const notes=[];
   const songKey=s.songKey||s.key;
   const playKey=s.playKey||(s.capo?`Capo ${s.capo}`:'');
@@ -120,7 +148,13 @@ function render(){
   $('info').hidden=!notes.length;
   const box=$('lyrics');
   box.textContent='';box.style.fontSize=size+'px';
-  for(const line of s.body.split('\n')){
+  const body=s.order&&expanded?expandBody(s.body,s.order):s.body;
+  const hideSec=!!(s.order&&!expanded);
+  for(const line of body.split('\n')){
+    if(/^\[[^\]]+\]$/.test(line.trim())){
+      if(hideSec)continue;
+      if(s.order&&expanded){box.append(el('h3',line.trim()));continue;}
+    }
     const d=el('div','','line');
     let word,chord='';
     const add=text=>{
@@ -153,15 +187,30 @@ $('play').onclick=async()=>{
   try{lock=await navigator.wakeLock.request('screen');if(!timer)stop()}catch{}
 };
 addEventListener('touchmove',e=>{if(timer&&!e.target.closest('#bar'))stop()});
-function open_(s){cur=s;$('home').hidden=true;$('view').hidden=false;$('info').open=false;$('speed').value=s.speed;render();scrollTo(0,0)}
+const setBar=h=>$('bar').classList.toggle('hide',h);
+let barY=null;
+$('bar').addEventListener('touchstart',e=>{
+  if(e.target.id==='speed'){barY=null;return}
+  barY=e.touches[0].clientY;
+},{passive:true});
+$('bar').addEventListener('touchend',e=>{
+  if(barY===null)return;
+  const dy=e.changedTouches[0].clientY-barY;
+  barY=null;
+  if(dy>30)setBar(true);
+  else if(dy<-30)setBar(false);
+});
+$('grip').onclick=()=>setBar(!$('bar').classList.contains('hide'));
+function open_(s){cur=s;expanded=false;setBar(false);$('home').hidden=true;$('view').hidden=false;$('info').open=false;$('speed').value=s.speed;render();scrollTo(0,0)}
 function home(){stop();$('view').hidden=true;$('home').hidden=false;list()}
 $('back').onclick=home;
 const change=d=>{cur.t=(cur.t+d+12)%12;store('songs',songs);render()};
 $('down').onclick=()=>change(-1);
 $('up').onclick=()=>change(1);
-const zoom=d=>{size=Math.min(36,Math.max(12,size+d));store('size',size);render()};
+const zoom=d=>{size=Math.min(36,Math.max(8,size+d));store('size',size);render()};
 $('small').onclick=()=>zoom(-2);
 $('big').onclick=()=>zoom(2);
+$('mode').onclick=()=>{expanded=!expanded;render();scrollTo(0,0)};
 $('speed').oninput=e=>{cur.speed=+e.target.value;store('songs',songs)};
 function applyTheme(t){
   theme=t;
